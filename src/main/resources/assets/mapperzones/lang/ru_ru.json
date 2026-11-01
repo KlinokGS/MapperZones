@@ -230,5 +230,12 @@
   "message.mapperzones.move_label": "ПЕРЕНОС",
   "message.mapperzones.move_preview": "Предпросмотр перемещения",
   "message.mapperzones.create_preview": "Предпросмотр новой зоны",
-  "screen.mapperzones.settings.code_suggestions": "Подсказки кода: %s"
+  "screen.mapperzones.settings.code_suggestions": "Подсказки кода: %s",
+  "screen.mapperzones.search": "Поиск зон",
+  "screen.mapperzones.search_hint": "Введите название зоны...",
+  "screen.mapperzones.copy_settings": "Копировать настройки",
+  "screen.mapperzones.copy_settings_hint": "Выберите зону, в которую перенести настройки",
+  "screen.mapperzones.copy_settings_none": "Нет других зон для копирования",
+  "screen.mapperzones.error_journal": "Журнал ошибок",
+  "screen.mapperzones.error_journal_empty": "Ошибок для этой зоны пока нет."
 }

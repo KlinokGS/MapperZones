@@ -34,6 +34,7 @@ public final class ZoneTextEditorScreen extends Screen {
     private int completionPopupX, completionPopupY, completionPopupW, completionPopupH;
     private int completionPopupVisibleCount;
     private record Completion(String label, String insertion) {}
+    private record VisualLine(String text, int logicalLine, int start, int end, boolean continuation) {}
 
     static final java.util.regex.Pattern syntax = java.util.regex.Pattern.compile(
             "(?i)(?<string>\\\"(?:\\\\.|[^\\\"])*\\\"|'(?:\\\\.|[^'])*')"
@@ -74,6 +75,12 @@ public final class ZoneTextEditorScreen extends Screen {
                 minecraft.setScreen(new ActionBuilderScreen(this));
             }
         }).bounds(margin, bottom, Math.min(100, Math.max(76, areaW / 5)), 20).build());
+        int helpWidth = Math.min(100, Math.max(76, areaW / 5));
+        addRenderableWidget(Button.builder(Component.literal("!"),
+                b -> minecraft.setScreen(new ZoneErrorJournalScreen(this,
+                        parent instanceof ZoneEditScreen edit ? edit.getZoneName() : "")))
+                .bounds(margin + helpWidth + 4, bottom, 22, 20)
+                .tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.translatable("screen.mapperzones.error_journal"))).build());
         addRenderableWidget(Button.builder(Component.translatable("screen.mapperzones.save"), b -> saveAndReturn())
                 .bounds(width - margin - 142, bottom, 68, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("screen.mapperzones.back"), b -> {
@@ -104,16 +111,59 @@ public final class ZoneTextEditorScreen extends Screen {
     private boolean controlDown(int modifiers) {
         return (modifiers & GLFW.GLFW_MOD_CONTROL) != 0 || (modifiers & GLFW.GLFW_MOD_SUPER) != 0;
     }
+    private List<VisualLine> visualLines() {
+        List<VisualLine> out = new ArrayList<>();
+        String[] logical = text.toString().split("\n", -1);
+        int absolute = 0;
+        int maxWidth = Math.max(24, areaW - 42);
+        for (int li = 0; li < logical.length; li++) {
+            String line = logical[li];
+            if (line.isEmpty()) out.add(new VisualLine("", li, absolute, absolute, false));
+            else {
+                int from = 0;
+                boolean continuation = false;
+                while (from < line.length()) {
+                    int to = from;
+                    while (to < line.length() && font.width(line.substring(from, to + 1)) <= maxWidth) to++;
+                    if (to < line.length()) {
+                        // Prefer a word boundary. Keep the separating whitespace in the
+                        // previous visual fragment so absolute cursor/selection offsets stay contiguous.
+                        int boundary = -1;
+                        for (int i = to - 1; i > from; i--) {
+                            if (Character.isWhitespace(line.charAt(i))) { boundary = i + 1; break; }
+                        }
+                        if (boundary > from) to = boundary;
+                    }
+                    if (to == from) to++;
+                    out.add(new VisualLine(line.substring(from, to), li, absolute + from, absolute + to, continuation));
+                    from = to;
+                    continuation = true;
+                }
+            }
+            absolute += line.length() + (li + 1 < logical.length ? 1 : 0);
+        }
+        return out;
+    }
+
+    private int visualIndexForCursor(List<VisualLine> rows) {
+        for (int i = 0; i < rows.size(); i++) {
+            VisualLine row = rows.get(i);
+            if (cursor >= row.start() && cursor <= row.end()) {
+                if (cursor == row.end() && i + 1 < rows.size() && rows.get(i + 1).start() == cursor) continue;
+                return i;
+            }
+        }
+        return Math.max(0, rows.size() - 1);
+    }
+
     private int positionAt(double mx, double my) {
-        List<String> ls = lines();
-        int row = firstVisibleLine + Math.max(0, (int)(my - areaY - maxHintsCount) / font.lineHeight);
-        row = Math.min(row, ls.size() - 1);
-        String line = ls.get(row);
+        List<VisualLine> rows = visualLines();
+        int rowIndex = firstVisibleLine + Math.max(0, (int)(my - areaY - maxHintsCount) / font.lineHeight);
+        rowIndex = Math.max(0, Math.min(rowIndex, rows.size() - 1));
+        VisualLine row = rows.get(rowIndex);
         int targetX = (int) mx - (areaX + 30), col = 0;
-        while (col < line.length() && font.width(line.substring(0, col + 1)) < targetX) col++;
-        int pos = 0;
-        for (int i = 0; i < row; i++) pos += ls.get(i).length() + 1;
-        return Math.min(text.length(), pos + col);
+        while (col < row.text().length() && font.width(row.text().substring(0, col + 1)) < targetX) col++;
+        return Math.min(row.end(), row.start() + col);
     }
 
     private int lineStart(int pos) { int p = Math.min(pos, text.length()); while (p > 0 && text.charAt(p - 1) != '\n') p--; return p; }
@@ -127,12 +177,11 @@ public final class ZoneTextEditorScreen extends Screen {
     }
     private void ensureCursorVisible() {
         int visible = Math.max(1, (areaH - 12) / font.lineHeight);
-        int line = lineNumber(cursor);
-        if (line < firstVisibleLine) firstVisibleLine = line;
-        else if (line >= firstVisibleLine + visible) firstVisibleLine = line - visible + 1;
+        int row = visualIndexForCursor(visualLines());
+        if (row < firstVisibleLine) firstVisibleLine = row;
+        else if (row >= firstVisibleLine + visible) firstVisibleLine = row - visible + 1;
         firstVisibleLine = Math.max(0, firstVisibleLine);
     }
-
 
     /** Context-sensitive, lightweight IDE-style completion. Does not affect syntax coloring. */
     private List<Completion> completions() {
@@ -385,7 +434,7 @@ public final class ZoneTextEditorScreen extends Screen {
                     completionScrollOffset - (int)Math.signum(delta)));
             return true;
         }
-        int max=Math.max(0,lines().size()-Math.max(1,(areaH-12)/font.lineHeight));
+        int max=Math.max(0,visualLines().size()-Math.max(1,(areaH-12)/font.lineHeight));
         firstVisibleLine=Math.max(0,Math.min(max,firstVisibleLine-(int)Math.signum(delta)*3)); return true;
     }
 
@@ -396,22 +445,30 @@ public final class ZoneTextEditorScreen extends Screen {
         g.drawCenteredString(font,hint,width/2,32,0xB7DFFF);
         g.fill(areaX-2,areaY-2,areaX+areaW+2,areaY+areaH+2,0xFF8A8A8A);
         g.fill(areaX,areaY,areaX+areaW,areaY+areaH,0xE8000000);
-        List<String> ls=lines(); int visible=Math.max(1,(areaH-12)/font.lineHeight);
-        for(int row=firstVisibleLine;row<Math.min(ls.size(),firstVisibleLine+visible);row++) {
-            String line=ls.get(row); int yy=areaY+maxHintsCount+(row-firstVisibleLine)*font.lineHeight;
-            g.drawString(font,String.format(Locale.ROOT,"%02d",row+1),areaX+5,yy,0xFF7F8C98);
+        List<VisualLine> visual = visualLines(); int visible=Math.max(1,(areaH-12)/font.lineHeight);
+        for(int row=firstVisibleLine;row<Math.min(visual.size(),firstVisibleLine+visible);row++) {
+            VisualLine visualLine = visual.get(row);
+            String line = visualLine.text(); int yy=areaY+maxHintsCount+(row-firstVisibleLine)*font.lineHeight;
+            g.drawString(font, visualLine.continuation() ? "-" : String.format(Locale.ROOT,"%02d",visualLine.logicalLine()+1),
+                    areaX+5,yy, visualLine.continuation() ? 0xFF6F8FA8 : 0xFF7F8C98);
             if (hasSelection()) {
-                int lineStart = 0; for (int li = 0; li < row; li++) lineStart += ls.get(li).length() + 1; int start = Math.max(selectionStart(), lineStart), end = Math.min(selectionEnd(), lineStart + line.length());
+                int start = Math.max(selectionStart(), visualLine.start()), end = Math.min(selectionEnd(), visualLine.end());
                 if (start < end) {
-                    String before = line.substring(0, start - lineStart);
-                    String selected = line.substring(start - lineStart, end - lineStart);
+                    String before = line.substring(0, start - visualLine.start());
+                    String selected = line.substring(start - visualLine.start(), end - visualLine.start());
                     int sx = areaX + 30 + font.width(before), ex = sx + font.width(selected);
                     g.fill(sx, yy - 1, ex, yy + font.lineHeight - 1, 0xA0608CFF);
                 }
             }
-            drawHighlighted(g,line,areaX+30,yy,Math.max(20,areaW-38));
-            if(lineNumber(cursor)==row && focused) {
-                String before=line.substring(0,Math.max(0,Math.min(line.length(),cursor-lineStart(cursor))));
+            int logicalStart = text.lastIndexOf("\n", Math.max(0, visualLine.start() - 1)) + 1;
+            int logicalEnd = text.indexOf("\n", visualLine.start());
+            if (logicalEnd < 0) logicalEnd = text.length();
+            String logicalText = text.substring(logicalStart, logicalEnd);
+            drawHighlighted(g, line, areaX+30, yy, Math.max(20,areaW-38),
+                    logicalText, visualLine.start() - logicalStart);
+            if(cursor >= visualLine.start() && cursor <= visualLine.end() && focused
+                    && (cursor < visualLine.end() || row == visual.size()-1 || visual.get(row+1).start() != cursor)) {
+                String before=line.substring(0,Math.max(0,Math.min(line.length(),cursor-visualLine.start())));
                 int cx=areaX+30+font.width(before);
                 if(cx<areaX+areaW-4) g.fill(cx,yy-1,cx+1,yy+font.lineHeight-1,0xFFFFFFFF);
             }
@@ -419,11 +476,10 @@ public final class ZoneTextEditorScreen extends Screen {
         // Compact autocomplete popup anchored to the caret. Existing syntax highlighting is untouched.
         List<Completion> options = completions();
         if (!options.isEmpty() && focused) {
-            int row = lineNumber(cursor);
+            int row = visualIndexForCursor(visual);
             if (row >= firstVisibleLine && row < firstVisibleLine + visible) {
-                String currentLine = ls.get(row);
-                int lineStartPos = lineStart(cursor);
-                String beforeCursor = currentLine.substring(0, Math.max(0, Math.min(currentLine.length(), cursor - lineStartPos)));
+                VisualLine currentLine = visual.get(row);
+                String beforeCursor = currentLine.text().substring(0, Math.max(0, Math.min(currentLine.text().length(), cursor - currentLine.start())));
                 int caretX = areaX + 30 + font.width(beforeCursor);
                 int caretY = areaY + maxHintsCount + (row - firstVisibleLine + 1) * font.lineHeight;
                 int popupW = 0;
@@ -471,45 +527,26 @@ public final class ZoneTextEditorScreen extends Screen {
         super.render(g,mx,my,pt);
     }
 
-    private void drawHighlighted(GuiGraphics g, String s, int x, int y, int maxWidth) {
-        // Shared, token-based syntax highlighting for conditions and actions.
-        // Matches are found anywhere in the line, so leading spaces never affect highlighting.
+    private void drawHighlighted(GuiGraphics g, String fragment, int x, int y, int maxWidth,
+                                 String logicalLine, int fragmentOffset) {
+        // Tokenize the complete logical line, not an individual visual fragment.
+        // This keeps quoted strings colored when a visual wrap splits them between words.
         final int baseColor = 0xFFDADADA;
-        final int markerColor = 0xFF928EFF;   // command tags, blockAt, var.player/global prefixes
-        final int operationColor = 0xFFC57EFF; // .set, .remove, block properties and zone operations
-        final int numberColor = 0xFF2CF7FF;   // command-like cyan numbers
-        final int logicalColor = 0xFFFFA24A;  // boolean/comparison operators
-        final int functionColor = 0xFF78E6D0; // exists(...)
-        final int actionTagColor = 0xFFFFA6D7; // action.enter/stay/exit
-        final int playerColor = 0xFF8BD5FF;   // player.* properties
-        final int globalColor = 0xFF8BFFA0;   // legacy global.* references
-        final int valueColor = 0xFFF9FF5C;    // true/false and selectors
+        final int markerColor = 0xFF928EFF;
+        final int operationColor = 0xFFC57EFF;
+        final int numberColor = 0xFF2CF7FF;
+        final int logicalColor = 0xFFFFA24A;
+        final int functionColor = 0xFF78E6D0;
+        final int actionTagColor = 0xFFFFA6D7;
+        final int playerColor = 0xFF8BD5FF;
+        final int globalColor = 0xFF8BFFA0;
+        final int valueColor = 0xFFF9FF5C;
         final int stringColor = 0xFFFFC98B;
 
-        java.util.regex.Matcher matcher = syntax.matcher(s);
-        int drawX = x;
-        int pos = 0;
-        int used = 0;
+        int[] colors = new int[logicalLine.length()];
+        java.util.Arrays.fill(colors, baseColor);
+        java.util.regex.Matcher matcher = syntax.matcher(logicalLine);
         while (matcher.find()) {
-            if (matcher.start() > pos) {
-                String plain = s.substring(pos, matcher.start());
-                int w = font.width(plain);
-                if (used + w > maxWidth) {
-                    String clipped = trimToWidth(plain, Math.max(0, maxWidth - used));
-                    if (!clipped.isEmpty()) g.drawString(font, Component.literal(clipped), drawX, y, baseColor, false);
-                    return;
-                }
-                if (!plain.isEmpty()) g.drawString(font, Component.literal(plain), drawX, y, baseColor, false);
-                drawX += w;
-                used += w;
-            }
-            String token = matcher.group();
-            int w = font.width(token);
-            if (used + w > maxWidth) {
-                String clipped = trimToWidth(token, Math.max(0, maxWidth - used));
-                if (!clipped.isEmpty()) g.drawString(font, Component.literal(clipped), drawX, y, baseColor, false);
-                return;
-            }
             int color;
             if (matcher.group("string") != null) color = stringColor;
             else if (matcher.group("operation") != null) color = operationColor;
@@ -521,15 +558,29 @@ public final class ZoneTextEditorScreen extends Screen {
             else if (matcher.group("globalProperty") != null) color = globalColor;
             else if (matcher.group("value") != null) color = valueColor;
             else color = markerColor;
-            g.drawString(font, Component.literal(token), drawX, y, color, false);
-            drawX += w;
-            used += w;
-            pos = matcher.end();
+            java.util.Arrays.fill(colors, matcher.start(), matcher.end(), color);
         }
-        if (pos < s.length() && used < maxWidth) {
-            String tail = s.substring(pos);
-            String clipped = trimToWidth(tail, maxWidth - used);
-            if (!clipped.isEmpty()) g.drawString(font, Component.literal(clipped), drawX, y, baseColor, false);
+
+        int from = Math.max(0, Math.min(fragmentOffset, logicalLine.length()));
+        int to = Math.min(logicalLine.length(), from + fragment.length());
+        int drawX = x;
+        int used = 0;
+        int pos = from;
+        while (pos < to && used < maxWidth) {
+            int color = colors[pos];
+            int runEnd = pos + 1;
+            while (runEnd < to && colors[runEnd] == color) runEnd++;
+            String run = logicalLine.substring(pos, runEnd);
+            int runWidth = font.width(run);
+            if (used + runWidth > maxWidth) {
+                String clipped = trimToWidth(run, maxWidth - used);
+                if (!clipped.isEmpty()) g.drawString(font, Component.literal(clipped), drawX, y, color, false);
+                return;
+            }
+            if (!run.isEmpty()) g.drawString(font, Component.literal(run), drawX, y, color, false);
+            drawX += runWidth;
+            used += runWidth;
+            pos = runEnd;
         }
     }
 

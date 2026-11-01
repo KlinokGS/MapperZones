@@ -108,19 +108,19 @@ public final class ZoneManager {
                     z.currentlyInside.add(id);
                     // The first stay event is scheduled relative to this player's entry time.
                     z.nextStayAt.put(id, now + Math.max(1, z.stayInterval));
-                    if (canTrigger(z, player, data, now, "enter")) runActions(player, data, z.enterActions);
+                    if (canTrigger(z, player, data, now, "enter")) runActions(player, data, z, z.enterActions);
                 } else if (!inside && was) {
                     z.currentlyInside.remove(id);
                     z.nextStayAt.remove(id);
                     // Dimension changes count as leaving the old zone.
-                    if (canTrigger(z, player, data, now, "exit")) runActions(player, data, z.exitActions);
+                    if (canTrigger(z, player, data, now, "exit")) runActions(player, data, z, z.exitActions);
                 } else if (inside && was && now >= z.nextStayAt.getOrDefault(id, now + Math.max(1, z.stayInterval))) {
                     long interval = Math.max(1, z.stayInterval);
                     // Advance from the previous deadline, avoiding drift caused by the 5-tick scan.
                     long next = z.nextStayAt.getOrDefault(id, now) + interval;
                     while (next <= now) next += interval;
                     z.nextStayAt.put(id, next);
-                    if (canTrigger(z, player, data, now, "stay")) runActions(player, data, z.stayActions);
+                    if (canTrigger(z, player, data, now, "stay")) runActions(player, data, z, z.stayActions);
                 }
             }
         }
@@ -254,9 +254,13 @@ public final class ZoneManager {
             if (!REPORTED_CONDITION_ERRORS.add(key)) return;
         }
         net.mapperzones.MapperZonesMod.LOGGER.warn("Condition error for {} in zone '{}': {}", playerName, zone.name, expression, error);
-        if (!net.mapperzones.config.MapperZonesSettings.actionErrorsInChat()) return;
         String detail = error.getMessage();
         if (detail == null || detail.isBlank()) detail = error.getClass().getSimpleName();
+        zone.lastError = ("Condition error | Player: " + playerName + " | " + expression + " | " + detail);
+        if (zone.lastError.length() > 1000) zone.lastError = zone.lastError.substring(0, 1000);
+        net.mapperzones.data.MapperData.get(player.serverLevel()).dirty();
+        net.mapperzones.network.ModNetwork.sync(player);
+        if (!net.mapperzones.config.MapperZonesSettings.actionErrorsInChat()) return;
         player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
                 "Condition error for " + playerName + " in zone '" + zone.name + "': " + expression + " (" + detail + ")"));
     }
@@ -473,11 +477,23 @@ public final class ZoneManager {
     }
 
     public static void runActions(ServerPlayer p, MapperData data, List<String> actions) {
+        runActions(p, data, null, actions);
+    }
+
+    private static void runActions(ServerPlayer p, MapperData data, TriggerZone zone, List<String> actions) {
         for (String a : new ArrayList<>(actions))
             try {
                 executeAction(p, data, a);
             } catch (Exception ex) {
                 net.mapperzones.MapperZonesMod.LOGGER.warn("Action failed for {}: {}", p.getGameProfile().getName(), a, ex);
+                if (zone != null) {
+                    String detail = ex.getMessage();
+                    if (detail == null || detail.isBlank()) detail = ex.getClass().getSimpleName();
+                    zone.lastError = "Action error | Player: " + p.getGameProfile().getName() + " | " + a + " | " + detail;
+                    if (zone.lastError.length() > 1000) zone.lastError = zone.lastError.substring(0, 1000);
+                    data.dirty();
+                    net.mapperzones.network.ModNetwork.sync(p);
+                }
                 if (net.mapperzones.config.MapperZonesSettings.actionErrorsInChat())
                     p.sendSystemMessage(net.minecraft.network.chat.Component.literal("Action failed for " + p.getGameProfile().getName() + ": " + a));
             }
@@ -705,7 +721,14 @@ public final class ZoneManager {
     }
 
     private static void runCommand(ServerPlayer p, String cmd, MapperData d) {
-        String expanded = expand(d, p, cmd).trim();
+        // Editor soft-wrapping is visual only, but normalize line separators defensively
+        // before dispatch so a command can never pass a visual/accidental newline into
+        // Brigadier (for example, making /say split its message across chat lines).
+        String expanded = expand(d, p, cmd)
+                .replace("\r\n", " ")
+                .replace('\r', ' ')
+                .replace('\n', ' ')
+                .trim();
         if (expanded.startsWith("/")) expanded = expanded.substring(1);
         p.getServer().getCommands().performPrefixedCommand(p.createCommandSourceStack(), expanded);
     }

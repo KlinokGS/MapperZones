@@ -230,5 +230,12 @@
   "message.mapperzones.move_label": "MOVE",
   "message.mapperzones.move_preview": "Move preview",
   "message.mapperzones.create_preview": "New zone preview",
-  "screen.mapperzones.settings.code_suggestions": "Code suggestions: %s"
+  "screen.mapperzones.settings.code_suggestions": "Code suggestions: %s",
+  "screen.mapperzones.search": "Search zones",
+  "screen.mapperzones.search_hint": "Enter zone name...",
+  "screen.mapperzones.copy_settings": "Copy settings",
+  "screen.mapperzones.copy_settings_hint": "Choose a zone to receive these settings",
+  "screen.mapperzones.copy_settings_none": "There are no other zones to copy to",
+  "screen.mapperzones.error_journal": "Error journal",
+  "screen.mapperzones.error_journal_empty": "No errors recorded for this zone yet."
 }

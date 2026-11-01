@@ -18,6 +18,7 @@ public final class TriggerZone {
     public ResourceLocation dimension;
     public Shape shape = Shape.BOX;
     public boolean enabled = true, oneTime = false;
+    public String lastError = "";
     public int stayInterval = 40, cooldownTicks = 0;
     public final List<String> enterActions = new ArrayList<>(), exitActions = new ArrayList<>(), stayActions = new ArrayList<>(), conditions = new ArrayList<>();
     /** Legacy list retained for compatibility; now records players whose enter event fired. */
@@ -114,6 +115,7 @@ public final class TriggerZone {
         o.addProperty("oneTime", oneTime);
         o.addProperty("stayInterval", stayInterval);
         o.addProperty("cooldownTicks", cooldownTicks);
+        o.addProperty("lastError", lastError == null ? "" : lastError);
         addList(o, "enterActions", enterActions);
         addList(o, "exitActions", exitActions);
         addList(o, "stayActions", stayActions);
@@ -161,6 +163,7 @@ public final class TriggerZone {
         z.oneTime = o.has("oneTime") && o.get("oneTime").getAsBoolean();
         z.stayInterval = Math.max(1, Math.min(72000, o.has("stayInterval") ? o.get("stayInterval").getAsInt() : 40));
         z.cooldownTicks = Math.max(0, Math.min(72000, o.has("cooldownTicks") ? o.get("cooldownTicks").getAsInt() : 0));
+        z.lastError = o.has("lastError") ? o.get("lastError").getAsString() : "";
 
         readList(o, "enterActions", z.enterActions);
         readList(o, "exitActions", z.exitActions);

@@ -2,6 +2,7 @@ package net.mapperzones.client;
 
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
@@ -16,6 +17,15 @@ public class ZoneListScreen extends Screen {
     private static final ResourceLocation MOD_LOGO = new ResourceLocation("mapperzones", "textures/gui/mapperzones_logo.png");
     private int page = 0;
     private static final int PER_PAGE = 6;
+    private EditBox searchBox;
+    private String searchText = "";
+
+    private List<JsonObject> filteredZones() {
+        String q = searchText == null ? "" : searchText.trim().toLowerCase(Locale.ROOT);
+        return ClientData.ZONES.stream().filter(z -> !q.isEmpty()
+                ? z.has("name") && z.get("name").getAsString().toLowerCase(Locale.ROOT).contains(q)
+                : true).toList();
+    }
 
     public ZoneListScreen() {
         super(Component.translatable("screen.mapperzones.title"));
@@ -29,16 +39,24 @@ public class ZoneListScreen extends Screen {
 
         int left = width / 2 - 150, top = 45;
 
+        searchBox = new EditBox(font, left, top - 25, 300, 20, Component.translatable("screen.mapperzones.search"));
+        searchBox.setMaxLength(64);
+        searchBox.setValue(searchText);
+        searchBox.setHint(Component.empty());
+        searchBox.setResponder(value -> { searchText = value; page = 0; rebuildWidgets(); setFocused(searchBox); });
+        addRenderableWidget(searchBox);
+
         addRenderableWidget(Button.builder(Component.translatable("screen.mapperzones.refresh"), b -> ModNetwork.requestSync()).bounds(left, top, 90, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("screen.mapperzones.variables_button"), b -> minecraft.setScreen(new VariableScreen(this))).bounds(left + 100, top, 100, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("screen.mapperzones.close"), b -> onClose()).bounds(left + 210, top, 90, 20).build());
 
+        List<JsonObject> filtered = filteredZones();
         int start = page * PER_PAGE;
 
         for (int i = 0; i < PER_PAGE; i++) {
             int idx = start + i;
-            if (idx >= ClientData.ZONES.size()) break;
-            JsonObject z = ClientData.ZONES.get(idx);
+            if (idx >= filtered.size()) break;
+            JsonObject z = filtered.get(idx);
             String name = z.get("name").getAsString();
             String shape = z.has("shape") ? z.get("shape").getAsString() : "BOX";
             boolean enabled = !z.has("enabled") || z.get("enabled").getAsBoolean();
@@ -50,7 +68,7 @@ public class ZoneListScreen extends Screen {
             rebuildWidgets();
         }).bounds(left, top + 200, 90, 20).build());
 
-        if ((page + 1) * PER_PAGE < ClientData.ZONES.size())
+        if ((page + 1) * PER_PAGE < filtered.size())
             addRenderableWidget(Button.builder(Component.translatable("screen.mapperzones.next"), b -> {
                 page++;
                 rebuildWidgets();
@@ -58,11 +76,33 @@ public class ZoneListScreen extends Screen {
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        boolean clicked = super.mouseClicked(mouseX, mouseY, button);
+        if (searchBox != null && mouseX >= searchBox.getX() && mouseX < searchBox.getX() + searchBox.getWidth()
+                && mouseY >= searchBox.getY() && mouseY < searchBox.getY() + searchBox.getHeight()) {
+            setFocused(searchBox);
+            searchBox.setFocused(true);
+        }
+        return clicked;
+    }
+
+    @Override
     public void render(GuiGraphics g, int mx, int my, float pt) {
         renderBackground(g);
-        g.drawCenteredString(font, title.getString(), width / 2, 18, 0xFFFFFF);
-        g.drawCenteredString(font, Component.translatable("screen.mapperzones.zone_count", ClientData.ZONES.size()).getString(), width / 2, 31, 0xA0D8FF);
+        g.drawCenteredString(font, title.getString(), width / 2, 5, 0xFFFFFF);
         super.render(g, mx, my, pt);
+        if (searchBox != null && searchBox.getValue().isEmpty() && !searchBox.isFocused()) {
+            g.drawString(font, Component.translatable("screen.mapperzones.search_hint"),
+                    searchBox.getX() + 5, searchBox.getY() + 6, 0xFF888888, false);
+        }
+        if (searchBox != null && searchBox.isFocused()) {
+            int sx = searchBox.getX(), sy = searchBox.getY(), sw = searchBox.getWidth(), sh = searchBox.getHeight();
+            int focus = 0xFF80BFFF;
+            g.fill(sx - 1, sy - 1, sx + sw + 1, sy, focus);
+            g.fill(sx - 1, sy + sh, sx + sw + 1, sy + sh + 1, focus);
+            g.fill(sx - 1, sy, sx, sy + sh, focus);
+            g.fill(sx + sw, sy, sx + sw + 1, sy + sh, focus);
+        }
         // Draw the logo after widgets so it appears over the blank settings button.
         // Explicitly restore the GUI texture shader and alpha blending: other renderers may
         // leave a different shader/blend state active when this screen is drawn.
