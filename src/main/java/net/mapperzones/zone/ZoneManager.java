@@ -164,6 +164,20 @@ public final class ZoneManager {
         FREEZE_UNTIL.clear();
     }
 
+    /** Drop transient per-session state as soon as a player disconnects. */
+    public static void onPlayerLogout(UUID playerId, MapperData data) {
+        FREEZE_UNTIL.remove(playerId);
+        synchronized (REPORTED_CONDITION_ERRORS) {
+            REPORTED_CONDITION_ERRORS.removeIf(key -> key.startsWith(playerId + "|"));
+        }
+        for (TriggerZone zone : data.zones.values()) {
+            zone.currentlyInside.remove(playerId);
+            zone.nextStayAt.remove(playerId);
+            String prefix = playerId + ":";
+            zone.eventLastTriggered.keySet().removeIf(key -> key.startsWith(prefix));
+        }
+    }
+
     public static boolean conditionsPass(TriggerZone z, ServerPlayer p, MapperData d) {
         return conditionsPass(z, p, d, null);
     }
@@ -313,37 +327,50 @@ public final class ZoneManager {
         }
 
         boolean parse() {
-            boolean result = parseOr();
+            boolean result = parseOr(true);
             if (index != tokens.size()) throw new IllegalArgumentException("Unexpected token: " + tokens.get(index));
             return result;
         }
 
-        private boolean parseOr() {
-            boolean value = parseAnd();
-            while (take("||")) { boolean right = parseAnd(); value = value || right; }
-            return value;
+        // Consume every token to validate syntax, but skip resolving values on branches
+        // whose result is already determined by boolean short-circuit semantics.
+        private boolean parseOr(boolean evaluate) {
+            boolean value = parseAnd(evaluate);
+            while (take("||")) {
+                boolean evaluateRight = evaluate && ConditionLogic.shouldEvaluateRightForOr(value);
+                boolean right = parseAnd(evaluateRight);
+                if (evaluate) value = value || right;
+            }
+            return evaluate && value;
         }
 
-        private boolean parseAnd() {
-            boolean value = parseComparison();
-            while (take("&&")) { boolean right = parseComparison(); value = value && right; }
-            return value;
+        private boolean parseAnd(boolean evaluate) {
+            boolean value = parseComparison(evaluate);
+            while (take("&&")) {
+                boolean evaluateRight = evaluate && ConditionLogic.shouldEvaluateRightForAnd(value);
+                boolean right = parseComparison(evaluateRight);
+                if (evaluate) value = value && right;
+            }
+            return evaluate && value;
         }
 
-        private boolean parseComparison() {
-            Object left = parseAtom();
+        private boolean parseComparison(boolean evaluate) {
+            Object left = parseAtom(evaluate);
             if (index < tokens.size() && Set.of("==", "!=", ">", "<", ">=", "<=").contains(tokens.get(index))) {
                 String op = tokens.get(index++);
-                Object right = parseAtom();
-                return compareObjects(left, op, right);
+                Object right = parseAtom(evaluate);
+                return evaluate && compareObjects(left, op, right);
             }
-            return truthy(left);
+            return evaluate && truthy(left);
         }
 
-        private Object parseAtom() {
-            if (take("!")) return !truthy(parseAtom());
+        private Object parseAtom(boolean evaluate) {
+            if (take("!")) {
+                Object value = parseAtom(evaluate);
+                return evaluate && !truthy(value);
+            }
             if (take("(")) {
-                boolean value = parseOr();
+                boolean value = parseOr(evaluate);
                 if (!take(")")) throw new IllegalArgumentException("Missing closing parenthesis");
                 return value;
             }
@@ -353,14 +380,14 @@ public final class ZoneManager {
                 if (index >= tokens.size()) throw new IllegalArgumentException("Expected variable name in exists(...)");
                 String variableName = tokens.get(index++);
                 if (!take(")")) throw new IllegalArgumentException("Missing ')' after exists(...)");
-                return data.hasVariable(player.getUUID(), normalizeVariableKey(variableName));
+                return evaluate && data.hasVariable(player.getUUID(), normalizeVariableKey(variableName));
             }
             if ((token.startsWith("\"") && token.endsWith("\"")) || (token.startsWith("'") && token.endsWith("'")))
                 return token.substring(1, token.length() - 1).replace("\\\"", "\"").replace("\\'", "'");
             if (token.equalsIgnoreCase("true")) return true;
             if (token.equalsIgnoreCase("false")) return false;
             try { return Double.parseDouble(token); } catch (NumberFormatException ignored) { }
-            return resolve(token);
+            return evaluate ? resolve(token) : Boolean.FALSE;
         }
 
         private Object resolve(String key) {

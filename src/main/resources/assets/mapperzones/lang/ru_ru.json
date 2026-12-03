@@ -237,5 +237,6 @@
   "screen.mapperzones.copy_settings_hint": "Выберите зону, в которую перенести настройки",
   "screen.mapperzones.copy_settings_none": "Нет других зон для копирования",
   "screen.mapperzones.error_journal": "Журнал ошибок",
-  "screen.mapperzones.error_journal_empty": "Ошибок для этой зоны пока нет."
+  "screen.mapperzones.error_journal_empty": "Ошибок для этой зоны пока нет.",
+  "message.mapperzones.no_permission": "У вас нет прав для использования жезла зон."
 }

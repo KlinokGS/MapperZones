@@ -457,15 +457,33 @@ public final class ZoneCommands {
     }
 
     private static int addForTargets(CommandSourceStack source, Collection<ServerPlayer> targets, String name, double amount) {
-        MapperData data = MapperData.get(source.getLevel());
-        for (ServerPlayer target : targets) {
-            Map<String,String> vars = data.playerVars.computeIfAbsent(target.getUUID(), ignored -> new java.util.LinkedHashMap<>());
-            try { vars.put(name, Double.toString(Double.parseDouble(vars.getOrDefault(name, "0")) + amount)); }
-            catch (NumberFormatException ex) { source.sendFailure(Component.literal("Cannot add to " + name + " for " + target.getGameProfile().getName() + ": not a number.")); return 0; }
+        if (name == null || name.isBlank() || name.length() > 128 || !Double.isFinite(amount)) {
+            source.sendFailure(Component.literal("Invalid variable name or amount."));
+            return 0;
         }
-        data.dirty(); source.sendSuccess(() -> Component.literal("Updated player variable " + name + " for " + targets.size() + " player(s)."), false);
+        MapperData data = MapperData.get(source.getLevel());
+
+        // Validate and calculate every result before mutating any player record.
+        // This prevents a malformed value on a later target from leaving earlier
+        // targets partially updated.
+        Map<UUID, String> updates = new java.util.LinkedHashMap<>();
+        for (ServerPlayer target : targets) {
+            String current = data.playerVars.getOrDefault(target.getUUID(), Map.of()).getOrDefault(name, "0");
+            try {
+                updates.put(target.getUUID(), VariableMath.add(current, amount));
+            } catch (IllegalArgumentException ex) {
+                source.sendFailure(Component.literal("Cannot add to " + name + " for " + target.getGameProfile().getName() + ": " + ex.getMessage() + ". No players were changed."));
+                return 0;
+            }
+        }
+
+        for (Map.Entry<UUID, String> update : updates.entrySet()) {
+            data.playerVars.computeIfAbsent(update.getKey(), ignored -> new java.util.LinkedHashMap<>()).put(name, update.getValue());
+        }
+        if (!updates.isEmpty()) data.dirty();
+        source.sendSuccess(() -> Component.literal("Updated player variable " + name + " for " + updates.size() + " player(s)."), false);
         if (source.getEntity() instanceof ServerPlayer p) ModNetwork.sync(p);
-        return targets.size();
+        return updates.size();
     }
 
     private static TriggerZone findZone(MapperData data, String name) {

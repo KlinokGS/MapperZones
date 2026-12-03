@@ -5,6 +5,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
@@ -27,6 +29,23 @@ public class ZoneWandItem extends Item {
         MinecraftForge.EVENT_BUS.register(this);
     }
 
+    /** The wand is a selection tool only: it never grants mining speed or correct-tool drops. */
+    @Override
+    public float getDestroySpeed(ItemStack stack, BlockState state) {
+        return 1.0F;
+    }
+
+    @Override
+    public boolean isCorrectToolForDrops(BlockState state) {
+        return false;
+    }
+
+    public static void clearPlayer(UUID playerId) {
+        FIRST.remove(playerId);
+        SECOND.remove(playerId);
+        MOVE_SELECTION.remove(playerId);
+    }
+
     @Override
     public InteractionResult useOn(UseOnContext c) {
         if (c.getLevel().isClientSide) {
@@ -47,6 +66,10 @@ public class ZoneWandItem extends Item {
             return InteractionResult.SUCCESS;
         }
         if (!(c.getPlayer() instanceof ServerPlayer p)) return InteractionResult.SUCCESS;
+        if (!p.hasPermissions(2)) {
+            p.sendSystemMessage(Component.translatable("message.mapperzones.no_permission").withStyle(ChatFormatting.RED));
+            return InteractionResult.FAIL;
+        }
         BlockPos pos = c.getClickedPos().immutable();
         String selected = MOVE_SELECTION.get(p.getUUID());
         if (selected != null) {

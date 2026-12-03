@@ -69,4 +69,12 @@ public class MapperZonesMod {
     public void changedDimension(PlayerEvent.PlayerChangedDimensionEvent e) {
         if (e.getEntity() instanceof ServerPlayer p && p.hasPermissions(2)) ModNetwork.sync(p);
     }
+
+    @SubscribeEvent
+    public void playerLoggedOut(PlayerEvent.PlayerLoggedOutEvent e) {
+        if (e.getEntity() instanceof ServerPlayer p) {
+            net.mapperzones.item.ZoneWandItem.clearPlayer(p.getUUID());
+            ZoneManager.onPlayerLogout(p.getUUID(), MapperData.get(p.serverLevel()));
+        }
+    }
 }

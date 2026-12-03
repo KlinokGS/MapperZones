@@ -17,7 +17,7 @@ import java.util.*;
 import java.util.function.Supplier;
 
 public final class ModNetwork {
-    private static final String PROTOCOL = "2";
+    private static final String PROTOCOL = "3";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(new ResourceLocation(MapperZonesMod.MODID, "main"), () -> PROTOCOL, PROTOCOL::equals, PROTOCOL::equals);
     private static int id = 0;
 
@@ -25,7 +25,7 @@ public final class ModNetwork {
     }
 
     public static void register() {
-        CHANNEL.registerMessage(id++, Snapshot.class, Snapshot::encode, Snapshot::decode, Snapshot::handle);
+        CHANNEL.registerMessage(id++, SnapshotChunk.class, SnapshotChunk::encode, SnapshotChunk::decode, SnapshotChunk::handle);
         CHANNEL.registerMessage(id++, OpenGui.class, OpenGui::encode, OpenGui::decode, OpenGui::handle);
         CHANNEL.registerMessage(id++, SaveZone.class, SaveZone::encode, SaveZone::decode, SaveZone::handle);
         CHANNEL.registerMessage(id++, DeleteZone.class, DeleteZone::encode, DeleteZone::decode, DeleteZone::handle);
@@ -65,24 +65,57 @@ public final class ModNetwork {
             entry.add("vars", personal);
             playerVars.add(uuid.toString(), entry);
         }
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> p), new Snapshot(zones.toString(), vars.toString(), playerVars.toString()));
+        sendSnapshot(p, zones.toString(), vars.toString(), playerVars.toString());
     }
 
-    public record Snapshot(String zones, String globals, String players) {
-        static void encode(Snapshot m, FriendlyByteBuf b) {
-            b.writeUtf(m.zones, 32767);
-            b.writeUtf(m.globals, 32767);
-            b.writeUtf(m.players, 32767);
+    private static final int SNAPSHOT_CHUNK_CHARS = 16000;
+    private static final int MAX_SNAPSHOT_CHUNKS = 4096;
+
+    private static void sendSnapshot(ServerPlayer player, String zones, String globals, String players) {
+        UUID snapshotId = UUID.randomUUID();
+        String[] parts = { zones, globals, players };
+        for (int part = 0; part < parts.length; part++) {
+            List<String> chunks = splitSnapshotPart(parts[part]);
+            if (chunks.size() > MAX_SNAPSHOT_CHUNKS) {
+                MapperZonesMod.LOGGER.warn("MapperZones snapshot part {} is too large ({} chunks); refusing to send it", part, chunks.size());
+                return;
+            }
+            for (int index = 0; index < chunks.size(); index++) {
+                CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),
+                        new SnapshotChunk(snapshotId, part, index, chunks.size(), chunks.get(index)));
+            }
+        }
+    }
+
+    private static List<String> splitSnapshotPart(String value) {
+        List<String> chunks = new ArrayList<>();
+        if (value.isEmpty()) return List.of("");
+        for (int start = 0; start < value.length();) {
+            int end = Math.min(value.length(), start + SNAPSHOT_CHUNK_CHARS);
+            // Do not split a UTF-16 surrogate pair between packets.
+            if (end < value.length() && end > start && Character.isHighSurrogate(value.charAt(end - 1))) end--;
+            chunks.add(value.substring(start, end));
+            start = end;
+        }
+        return chunks;
+    }
+
+    public record SnapshotChunk(UUID snapshotId, int part, int index, int count, String data) {
+        static void encode(SnapshotChunk m, FriendlyByteBuf b) {
+            b.writeUUID(m.snapshotId);
+            b.writeByte(m.part);
+            b.writeVarInt(m.index);
+            b.writeVarInt(m.count);
+            b.writeUtf(m.data, SNAPSHOT_CHUNK_CHARS);
         }
 
-        static Snapshot decode(FriendlyByteBuf b) {
-            return new Snapshot(b.readUtf(32767), b.readUtf(32767), b.readUtf(32767));
+        static SnapshotChunk decode(FriendlyByteBuf b) {
+            return new SnapshotChunk(b.readUUID(), b.readUnsignedByte(), b.readVarInt(), b.readVarInt(), b.readUtf(SNAPSHOT_CHUNK_CHARS));
         }
 
-        static void handle(Snapshot m, Supplier<NetworkEvent.Context> c) {
-            c.get().enqueueWork(() -> {
-                net.minecraftforge.fml.DistExecutor.unsafeRunWhenOn(net.minecraftforge.api.distmarker.Dist.CLIENT, () -> () -> net.mapperzones.client.ClientNetworkHandler.load(m.zones, m.globals, m.players));
-            });
+        static void handle(SnapshotChunk m, Supplier<NetworkEvent.Context> c) {
+            c.get().enqueueWork(() -> net.minecraftforge.fml.DistExecutor.unsafeRunWhenOn(net.minecraftforge.api.distmarker.Dist.CLIENT,
+                    () -> () -> net.mapperzones.client.ClientNetworkHandler.acceptSnapshotChunk(m.snapshotId, m.part, m.index, m.count, m.data)));
             c.get().setPacketHandled(true);
         }
     }
